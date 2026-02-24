@@ -2,7 +2,9 @@ import json
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from openai import AuthenticationError
 from pydantic import BaseModel, field_validator
 
@@ -24,6 +26,18 @@ from .llm_client import select_relevant_files, summarize_repo
 load_dotenv()
 
 app = FastAPI(title="GitHub Repo Summarizer")
+
+
+def _error_response(status_code: int, message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={"status": "error", "message": message},
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    return _error_response(422, f"Invalid request: {exc.errors()[0]['msg']}")
 
 
 class SummarizeRequest(BaseModel):
@@ -81,16 +95,6 @@ async def _select_files_for_ingestion(
     return selected_items, tree_paths
 
 
-def _to_http_exception(err: Exception) -> HTTPException:
-    if isinstance(err, json.JSONDecodeError):
-        return HTTPException(status_code=502, detail="LLM returned invalid JSON")
-    if isinstance(err, ValueError):
-        return HTTPException(status_code=500, detail=str(err))
-    if isinstance(err, AuthenticationError):
-        return HTTPException(status_code=401, detail="Nebius key is invalid")
-    return HTTPException(status_code=502, detail=f"LLM request failed: {err}")
-
-
 @app.post("/summarize", response_model=SummarizeResponse)
 async def summarize(req: SummarizeRequest):
     owner, repo = parse_github_url(req.github_url)
@@ -98,10 +102,10 @@ async def summarize(req: SummarizeRequest):
     try:
         tree = await fetch_repo_tree(owner, repo)
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Failed to fetch repository: {e}")
+        return _error_response(502, f"Failed to fetch repository: {e}")
 
     if not tree:
-        raise HTTPException(status_code=404, detail="Repository is empty or not found")
+        return _error_response(404, "Repository is empty or not found")
 
     metadata = None
     try:
@@ -114,7 +118,13 @@ async def summarize(req: SummarizeRequest):
 
     try:
         result = await summarize_repo(owner, repo, tree_paths, file_contents, metadata)
+    except json.JSONDecodeError:
+        return _error_response(502, "LLM returned invalid JSON")
+    except ValueError as e:
+        return _error_response(500, str(e))
+    except AuthenticationError:
+        return _error_response(401, "NEBIUS_API_KEY is invalid")
     except Exception as e:
-        raise _to_http_exception(e)
+        return _error_response(502, f"LLM request failed: {e}")
 
     return SummarizeResponse(**result)

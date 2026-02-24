@@ -37,16 +37,23 @@ MOCK_LLM_RESULT = {
 def test_invalid_url_rejected():
     resp = client.post("/summarize", json={"github_url": "https://example.com/foo"})
     assert resp.status_code == 422
+    data = resp.json()
+    assert data["status"] == "error"
+    assert "message" in data
 
 
 def test_invalid_url_no_repo():
     resp = client.post("/summarize", json={"github_url": "https://github.com/owner"})
     assert resp.status_code == 422
+    data = resp.json()
+    assert data["status"] == "error"
 
 
 def test_missing_body():
     resp = client.post("/summarize", json={})
     assert resp.status_code == 422
+    data = resp.json()
+    assert data["status"] == "error"
 
 
 @patch("app.main.fetch_repo_metadata", new_callable=AsyncMock, return_value=MOCK_METADATA)
@@ -71,6 +78,9 @@ def test_github_fetch_failure(mock_tree):
         "/summarize", json={"github_url": "https://github.com/owner/repo"}
     )
     assert resp.status_code == 502
+    data = resp.json()
+    assert data["status"] == "error"
+    assert "network" in data["message"]
 
 
 @patch("app.main.fetch_repo_tree", new_callable=AsyncMock, return_value=[])
@@ -79,6 +89,8 @@ def test_empty_repo(mock_tree):
         "/summarize", json={"github_url": "https://github.com/owner/repo"}
     )
     assert resp.status_code == 404
+    data = resp.json()
+    assert data["status"] == "error"
 
 
 @patch("app.main.fetch_repo_metadata", new_callable=AsyncMock, return_value=MOCK_METADATA)
